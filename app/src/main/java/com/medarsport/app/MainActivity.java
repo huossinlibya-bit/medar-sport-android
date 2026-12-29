@@ -8,7 +8,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -27,6 +29,7 @@ import com.medarsport.app.config.AppConfig;
 import com.medarsport.app.data.ChannelRepository;
 import com.medarsport.app.data.ImageCacheManager;
 import com.medarsport.app.data.LinkCheckerService;
+import com.medarsport.app.data.M3uPlaylistService;
 import com.medarsport.app.data.MatchesRepository;
 import com.medarsport.app.data.StreamsConfigRepository;
 import com.medarsport.app.model.AppSettings;
@@ -65,11 +68,18 @@ public class MainActivity extends Activity {
 
     private ChannelRepository channelRepo;
     private MatchesRepository matchesRepo;
+    private M3uPlaylistService m3uService;
     private AppSettings settings;
 
     private int currentTab = 0; // 0: Home, 1: Channels, 2: Matches, 3: LinkTest, 4: Settings
     private int selectedDayOffset = 0; // -1: Yesterday, 0: Today, 1: Tomorrow
     private boolean showFavoritesOnly = false;
+    private int channelSourceMode = 0; // 0: My Channels, 1: Sports M3U, 2: Arabic M3U
+    private String channelSearchQuery = "";
+    private List<ChannelModel> m3uChannels = new java.util.ArrayList<>();
+    private boolean isM3uLoading = false;
+    private LinearLayout m3uListContainer;
+    private TextView m3uStatusTv;
 
     private MatchesResponse todayMatchesState = new MatchesResponse();
     private MatchesResponse viewedMatchesState = new MatchesResponse();
@@ -97,6 +107,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         channelRepo = new ChannelRepository(this);
         matchesRepo = new MatchesRepository(this);
+        m3uService = new M3uPlaylistService(this);
         settings = AppConfig.loadSettings(this);
 
         buildRootLayout();
@@ -342,87 +353,259 @@ public class MainActivity extends Activity {
     // ==================== 2. CHANNELS TAB ====================
     private void buildChannelsTab() {
         LinearLayout topCard = makeCard();
-        topCard.addView(sectionTitle(t("إدارة القنوات والمصادر المرخصة", "Channels & Licensed Streams")));
+        topCard.addView(sectionTitle(t("القنوات ومصادر البث المباشر", "Channels & Live Streams")));
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(10), 0, 0);
+        // Source Mode Switcher: My Channels | Sports M3U | Arabic M3U
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setPadding(0, dp(10), 0, 0);
+        String[] modeLabels = isAr()
+                ? new String[]{"قنواتي", "رياضة M3U", "عربية M3U"}
+                : new String[]{"My List", "Sports M3U", "Arabic M3U"};
+        for (int i = 0; i < 3; i++) {
+            final int mIdx = i;
+            boolean sel = channelSourceMode == mIdx;
+            Button mb = new Button(this);
+            mb.setText(modeLabels[i]);
+            mb.setTextSize(12);
+            mb.setSingleLine(true);
+            mb.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+            mb.setTextColor(sel ? BG_PRIMARY : WHITE);
+            mb.setBackground(makeRoundedBg(sel ? GOLD : CARD_INNER, 10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            mb.setLayoutParams(lp);
+            mb.setOnClickListener(v -> {
+                channelSourceMode = mIdx;
+                refreshCurrentTabContent();
+                if (mIdx == 1) {
+                    loadM3uPlaylist(M3uPlaylistService.URL_SPORTS_M3U, t("رياضة", "Sports"));
+                } else if (mIdx == 2) {
+                    loadM3uPlaylist(M3uPlaylistService.URL_ARABIC_M3U, t("عربية", "Arabic"));
+                }
+            });
+            modeRow.addView(mb);
+        }
+        topCard.addView(modeRow);
 
-        Button addBtn = makePrimaryButton(t("＋ إضافة قناة", "＋ Add Channel"));
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        lp1.setMargins(0, 0, dp(6), 0);
-        addBtn.setLayoutParams(lp1);
-        addBtn.setOnClickListener(v -> showChannelFormDialog(null));
-        row.addView(addBtn);
+        if (channelSourceMode == 0) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, dp(10), 0, 0);
 
-        Button favBtn = makeSecondaryButton(showFavoritesOnly ? t("عرض الكل", "Show All") : t("★ المفضلة", "★ Favorites"));
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        favBtn.setLayoutParams(lp2);
-        favBtn.setOnClickListener(v -> {
-            showFavoritesOnly = !showFavoritesOnly;
-            refreshCurrentTabContent();
-        });
-        row.addView(favBtn);
+            Button addBtn = makePrimaryButton(t("＋ إضافة قناة", "＋ Add Channel"));
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            lp1.setMargins(0, 0, dp(6), 0);
+            addBtn.setLayoutParams(lp1);
+            addBtn.setOnClickListener(v -> showChannelFormDialog(null));
+            row.addView(addBtn);
 
-        topCard.addView(row);
+            Button favBtn = makeSecondaryButton(showFavoritesOnly ? t("عرض الكل", "Show All") : t("★ المفضلة", "★ Favorites"));
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            favBtn.setLayoutParams(lp2);
+            favBtn.setOnClickListener(v -> {
+                showFavoritesOnly = !showFavoritesOnly;
+                refreshCurrentTabContent();
+            });
+            row.addView(favBtn);
+            topCard.addView(row);
+        } else {
+            EditText searchEt = new EditText(this);
+            searchEt.setHint(t("ابحث عن اسم القناة...", "Search channel name..."));
+            searchEt.setText(channelSearchQuery);
+            searchEt.setTextColor(WHITE);
+            searchEt.setHintTextColor(MUTED);
+            searchEt.setSingleLine(true);
+            searchEt.setBackground(makeRoundedBg(CARD_INNER, 10));
+            searchEt.setPadding(dp(12), dp(8), dp(12), dp(8));
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.setMargins(0, dp(10), 0, 0);
+            searchEt.setLayoutParams(sLp);
+            searchEt.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override
+                public void afterTextChanged(Editable s) {
+                    channelSearchQuery = s.toString().trim();
+                    renderM3uListInPlace();
+                }
+            });
+            topCard.addView(searchEt);
+
+            LinearLayout m3uCtrlRow = new LinearLayout(this);
+            m3uCtrlRow.setOrientation(LinearLayout.HORIZONTAL);
+            m3uCtrlRow.setGravity(Gravity.CENTER_VERTICAL);
+            m3uCtrlRow.setPadding(0, dp(8), 0, 0);
+
+            m3uStatusTv = new TextView(this);
+            m3uStatusTv.setTextColor(MUTED);
+            m3uStatusTv.setTextSize(12);
+            m3uStatusTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            m3uCtrlRow.addView(m3uStatusTv);
+
+            Button reloadM3uBtn = makeSmallBtn(t("🔄 تحديث القائمة", "🔄 Reload"), GOLD, BG_PRIMARY);
+            reloadM3uBtn.setOnClickListener(v -> {
+                if (channelSourceMode == 1) {
+                    loadM3uPlaylist(M3uPlaylistService.URL_SPORTS_M3U, t("رياضة", "Sports"));
+                } else {
+                    loadM3uPlaylist(M3uPlaylistService.URL_ARABIC_M3U, t("عربية", "Arabic"));
+                }
+            });
+            m3uCtrlRow.addView(reloadM3uBtn);
+            topCard.addView(m3uCtrlRow);
+        }
+
         bodyContainer.addView(topCard);
 
+        if (channelSourceMode == 0) {
+            renderSavedChannelsList();
+        } else {
+            m3uListContainer = new LinearLayout(this);
+            m3uListContainer.setOrientation(LinearLayout.VERTICAL);
+            bodyContainer.addView(m3uListContainer);
+            renderM3uListInPlace();
+        }
+    }
+
+    private void renderSavedChannelsList() {
         List<ChannelModel> channels = channelRepo.getAll();
         boolean any = false;
         for (ChannelModel ch : channels) {
             if (showFavoritesOnly && !ch.favorite) continue;
             any = true;
+            bodyContainer.addView(buildChannelCard(ch, false));
+        }
+        if (!any) {
+            LinearLayout empty = makeCard();
+            TextView tv = new TextView(this);
+            tv.setText(t("لا توجد قنوات محفوظة حالياً.", "No channels saved yet."));
+            tv.setTextColor(MUTED);
+            tv.setGravity(Gravity.CENTER);
+            empty.addView(tv);
+            bodyContainer.addView(empty);
+        }
+    }
 
-            LinearLayout card = makeCard();
-            LinearLayout topRow = new LinearLayout(this);
-            topRow.setOrientation(LinearLayout.HORIZONTAL);
-            topRow.setGravity(Gravity.CENTER_VERTICAL);
+    private void loadM3uPlaylist(String url, String defaultCategory) {
+        isM3uLoading = true;
+        if (m3uStatusTv != null) {
+            m3uStatusTv.setText(t("جاري تحميل قائمة القنوات المحدثة...", "Loading updated playlist..."));
+        }
+        executor.execute(() -> {
+            List<ChannelModel> loaded = m3uService.fetchPlaylist(url, defaultCategory);
+            mainHandler.post(() -> {
+                m3uChannels = loaded;
+                isM3uLoading = false;
+                if (currentTab == 1 && channelSourceMode != 0) {
+                    renderM3uListInPlace();
+                }
+            });
+        });
+    }
 
-            ImageView logoIv = new ImageView(this);
-            logoIv.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
-            ImageCacheManager.loadLogo(this, ch.logoUrl, logoIv, android.R.drawable.ic_media_play);
-            topRow.addView(logoIv);
+    private void renderM3uListInPlace() {
+        if (m3uListContainer == null) return;
+        m3uListContainer.removeAllViews();
 
-            LinearLayout infoCol = new LinearLayout(this);
-            infoCol.setOrientation(LinearLayout.VERTICAL);
-            infoCol.setPadding(dp(10), 0, dp(10), 0);
-            infoCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            TextView nameTv = new TextView(this);
-            nameTv.setText((ch.favorite ? "★ " : "") + ch.name);
-            nameTv.setTextColor(WHITE);
-            nameTv.setTextSize(15);
-            nameTv.setTypeface(null, Typeface.BOLD);
-            infoCol.addView(nameTv);
-
-            int backupCount = (ch.backupUrl1 != null && !ch.backupUrl1.isEmpty() ? 1 : 0)
-                    + (ch.backupUrl2 != null && !ch.backupUrl2.isEmpty() ? 1 : 0);
-            TextView metaTv = new TextView(this);
-            metaTv.setText(ch.category + " • " + (1 + backupCount) + " " + t("مصدر", "source(s)"));
-            metaTv.setTextColor(GOLD);
-            metaTv.setTextSize(12);
-            infoCol.addView(metaTv);
-
-            if (ch.notes != null && !ch.notes.isEmpty()) {
-                TextView noteTv = new TextView(this);
-                noteTv.setText(ch.notes);
-                noteTv.setTextColor(MUTED);
-                noteTv.setTextSize(11);
-                noteTv.setSingleLine(true);
-                noteTv.setEllipsize(TextUtils.TruncateAt.END);
-                infoCol.addView(noteTv);
+        if (m3uStatusTv != null) {
+            if (isM3uLoading) {
+                m3uStatusTv.setText(t("جاري تحميل قائمة القنوات المحدثة...", "Loading updated playlist..."));
+            } else if (m3uChannels.isEmpty()) {
+                m3uStatusTv.setText(t("تعذر تحميل القائمة. تأكد من الاتصال بالإنترنت.", "Could not load playlist. Check internet."));
+            } else {
+                m3uStatusTv.setText(t("تم تحديث القائمة: " + m3uChannels.size() + " قناة جاهزة.",
+                        "Playlist updated: " + m3uChannels.size() + " channels ready."));
             }
-            topRow.addView(infoCol);
-            card.addView(topRow);
+        }
 
-            LinearLayout btnRow = new LinearLayout(this);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            btnRow.setPadding(0, dp(10), 0, 0);
+        String q = channelSearchQuery.toLowerCase(Locale.US);
+        int shown = 0;
+        int maxToShow = 80; // Keep UI smooth for large M3U playlists
+        for (ChannelModel ch : m3uChannels) {
+            if (!q.isEmpty() && !ch.name.toLowerCase(Locale.US).contains(q)) continue;
+            m3uListContainer.addView(buildChannelCard(ch, true));
+            shown++;
+            if (shown >= maxToShow) break;
+        }
 
-            Button playBtn = makeSmallBtn(t("▶ تشغيل", "▶ Play"), GREEN, WHITE);
-            playBtn.setOnClickListener(v -> PlayerActivity.launch(this, ch.name, ch.toStreamSources()));
-            btnRow.addView(playBtn);
+        if (shown == 0 && !isM3uLoading) {
+            LinearLayout empty = makeCard();
+            TextView tv = new TextView(this);
+            tv.setText(t("لم يتم العثور على قنوات مطابقة.", "No matching channels found."));
+            tv.setTextColor(MUTED);
+            tv.setGravity(Gravity.CENTER);
+            empty.addView(tv);
+            m3uListContainer.addView(empty);
+        }
+    }
 
+    private View buildChannelCard(ChannelModel ch, boolean isM3uItem) {
+        LinearLayout card = makeCard();
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView logoIv = new ImageView(this);
+        logoIv.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        ImageCacheManager.loadLogo(this, ch.logoUrl, logoIv, android.R.drawable.ic_media_play);
+        topRow.addView(logoIv);
+
+        LinearLayout infoCol = new LinearLayout(this);
+        infoCol.setOrientation(LinearLayout.VERTICAL);
+        infoCol.setPadding(dp(10), 0, dp(10), 0);
+        infoCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView nameTv = new TextView(this);
+        nameTv.setText((ch.favorite ? "★ " : "") + ch.name);
+        nameTv.setTextColor(WHITE);
+        nameTv.setTextSize(15);
+        nameTv.setTypeface(null, Typeface.BOLD);
+        infoCol.addView(nameTv);
+
+        int backupCount = (ch.backupUrl1 != null && !ch.backupUrl1.isEmpty() ? 1 : 0)
+                + (ch.backupUrl2 != null && !ch.backupUrl2.isEmpty() ? 1 : 0);
+        TextView metaTv = new TextView(this);
+        metaTv.setText(isM3uItem ? ch.category : (ch.category + " • " + (1 + backupCount) + " " + t("مصدر", "source(s)")));
+        metaTv.setTextColor(GOLD);
+        metaTv.setTextSize(12);
+        infoCol.addView(metaTv);
+
+        if (ch.notes != null && !ch.notes.isEmpty()) {
+            TextView noteTv = new TextView(this);
+            noteTv.setText(ch.notes);
+            noteTv.setTextColor(MUTED);
+            noteTv.setTextSize(11);
+            noteTv.setSingleLine(true);
+            noteTv.setEllipsize(TextUtils.TruncateAt.END);
+            infoCol.addView(noteTv);
+        }
+        topRow.addView(infoCol);
+        card.addView(topRow);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, dp(10), 0, 0);
+
+        Button playBtn = makeSmallBtn(t("▶ تشغيل", "▶ Play"), GREEN, WHITE);
+        playBtn.setOnClickListener(v -> PlayerActivity.launch(this, ch.name, ch.toStreamSources()));
+        btnRow.addView(playBtn);
+
+        if (isM3uItem) {
+            Button saveBtn = makeSmallBtn(t("☆ حفظ في قنواتي", "☆ Save"), BORDER_NAVY, GOLD);
+            saveBtn.setOnClickListener(v -> {
+                ChannelModel copy = new ChannelModel();
+                copy.name = ch.name;
+                copy.logoUrl = ch.logoUrl;
+                copy.category = ch.category;
+                copy.primaryUrl = ch.primaryUrl;
+                copy.rightsConfirmed = true;
+                copy.favorite = true;
+                channelRepo.saveOrUpdate(copy);
+                Toast.makeText(this, t("تم حفظ القناة في قنواتي", "Saved to My Channels"), Toast.LENGTH_SHORT).show();
+            });
+            btnRow.addView(saveBtn);
+        } else {
             Button editBtn = makeSmallBtn(t("تعديل", "Edit"), BORDER_NAVY, WHITE);
             editBtn.setOnClickListener(v -> showChannelFormDialog(ch));
             btnRow.addView(editBtn);
@@ -440,20 +623,10 @@ public class MainActivity extends Activity {
                 refreshCurrentTabContent();
             });
             btnRow.addView(delBtn);
-
-            card.addView(btnRow);
-            bodyContainer.addView(card);
         }
 
-        if (!any) {
-            LinearLayout empty = makeCard();
-            TextView tv = new TextView(this);
-            tv.setText(t("لا توجد قنوات محفوظة حالياً.", "No channels saved yet."));
-            tv.setTextColor(MUTED);
-            tv.setGravity(Gravity.CENTER);
-            empty.addView(tv);
-            bodyContainer.addView(empty);
-        }
+        card.addView(btnRow);
+        return card;
     }
 
     private void showChannelFormDialog(ChannelModel existing) {
@@ -945,6 +1118,7 @@ public class MainActivity extends Activity {
         clearCacheBtn.setOnClickListener(v -> {
             ImageCacheManager.clearCache(this);
             matchesRepo.clearCache();
+            m3uService.clearCache();
             new StreamsConfigRepository(this).clearCache();
             Toast.makeText(this, t("تم مسح جميع البيانات المؤقتة", "Cache cleared"), Toast.LENGTH_SHORT).show();
         });

@@ -67,4 +67,20 @@ public class MedarSportTests {
         assertEquals(LinkStatus.UNAVAILABLE, res.status);
         assertFalse(res.details.isEmpty());
     }
+
+    @Test
+    public void testM3uParsing() {
+        String m3u = "#EXTM3U\n"
+                + "#EXTINF:-1 tvg-logo=\"https://example.com/logo.png\" group-title=\"Sports\",قناة رياضية\n"
+                + "https://example.com/sport.m3u8\n"
+                + "#EXTINF:-1,قناة عربية\n"
+                + "http://insecure.example.com/skip.m3u8\n";
+        List<com.medarsport.app.model.ChannelModel> parsed =
+                com.medarsport.app.data.M3uPlaylistService.parseM3u(m3u, "رياضة");
+        assertEquals(1, parsed.size());
+        assertEquals("قناة رياضية", parsed.get(0).name);
+        assertEquals("https://example.com/logo.png", parsed.get(0).logoUrl);
+        assertEquals("Sports", parsed.get(0).category);
+        assertEquals("https://example.com/sport.m3u8", parsed.get(0).primaryUrl);
+    }
 }
