@@ -1,0 +1,70 @@
+package com.medarsport.app;
+
+import com.medarsport.app.config.AppConfig;
+import com.medarsport.app.data.LinkCheckerService;
+import com.medarsport.app.data.MatchesRepository;
+import com.medarsport.app.data.StreamsConfigRepository;
+import com.medarsport.app.model.LinkCheckResult;
+import com.medarsport.app.model.LinkStatus;
+import com.medarsport.app.model.MatchModel;
+import com.medarsport.app.model.MatchStatus;
+import com.medarsport.app.model.StreamSource;
+
+import org.junit.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+public class MedarSportTests {
+
+    @Test
+    public void testStreamsJsonParsingAndMatchLinking() {
+        String streamsJson = "{\n"
+                + "  \"channels\": [{\n"
+                + "    \"id\": \"ch_1\",\n"
+                + "    \"name\": \"قناة رياضية\",\n"
+                + "    \"streams\": [\n"
+                + "      {\"name\": \"رئيسي\", \"url\": \"https://example.com/master.m3u8\"},\n"
+                + "      {\"name\": \"احتياطي\", \"url\": \"https://example.com/backup.m3u8\"}\n"
+                + "    ]\n"
+                + "  }],\n"
+                + "  \"matches\": [{\"matchId\": \"1002\", \"channelIds\": [\"ch_1\"]}]\n"
+                + "}";
+
+        Map<String, List<StreamSource>> map = StreamsConfigRepository.parseStreamsJson(streamsJson);
+        assertTrue(map.containsKey("1002"));
+        assertEquals(2, map.get("1002").size());
+
+        String eventsJson = "{\"events\": ["
+                + "{\"idEvent\":\"1001\",\"strLeague\":\"Spanish La Liga\",\"strHomeTeam\":\"Real Madrid\",\"strAwayTeam\":\"Barcelona\",\"intHomeScore\":null,\"intAwayScore\":null,\"strStatus\":\"Not Started\",\"strTimestamp\":\"2026-12-29T19:00:00\"},"
+                + "{\"idEvent\":\"1002\",\"strLeague\":\"Premier League\",\"strHomeTeam\":\"Liverpool\",\"strAwayTeam\":\"Arsenal\",\"intHomeScore\":\"2\",\"intAwayScore\":\"1\",\"strStatus\":\"2H\",\"strTimestamp\":\"2026-12-29T18:00:00\"}"
+                + "]}";
+
+        List<MatchModel> matches = MatchesRepository.parseMatchesJson(
+                eventsJson, AppConfig.PROVIDER_THESPORTSDB, true, map);
+
+        assertEquals(2, matches.size());
+        // LIVE match (1002) must be sorted first!
+        assertEquals("1002", matches.get(0).id);
+        assertEquals(MatchStatus.LIVE, matches.get(0).status);
+        assertEquals("ليفربول", matches.get(0).homeTeam);
+        assertEquals("أرسنال", matches.get(0).awayTeam);
+        assertEquals(2, matches.get(0).linkedStreams.size());
+
+        // Upcoming match (1001) at 19:00 UTC -> 21:00 Africa/Tripoli (UTC+2)
+        assertEquals("1001", matches.get(1).id);
+        assertEquals("ريال مدريد", matches.get(1).homeTeam);
+        assertEquals("21:00", matches.get(1).formattedTime24h);
+    }
+
+    @Test
+    public void testLinkCheckerRejectsNonHttps() {
+        LinkCheckResult res = LinkCheckerService.checkStreamUrl("http://example.com/live.m3u8");
+        assertEquals(LinkStatus.UNAVAILABLE, res.status);
+        assertFalse(res.details.isEmpty());
+    }
+}
