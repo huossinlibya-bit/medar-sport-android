@@ -1,10 +1,13 @@
 package com.medarsport.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +33,7 @@ import com.medarsport.app.data.ChannelRepository;
 import com.medarsport.app.data.ImageCacheManager;
 import com.medarsport.app.data.LinkCheckerService;
 import com.medarsport.app.data.M3uPlaylistService;
+import com.medarsport.app.data.MatchReminderReceiver;
 import com.medarsport.app.data.MatchesRepository;
 import com.medarsport.app.data.StreamsConfigRepository;
 import com.medarsport.app.model.AppSettings;
@@ -74,8 +78,10 @@ public class MainActivity extends Activity {
     private int currentTab = 0; // 0: Home, 1: Channels, 2: Matches, 3: LinkTest, 4: Settings
     private int selectedDayOffset = 0; // -1: Yesterday, 0: Today, 1: Tomorrow
     private boolean showFavoritesOnly = false;
+    private boolean showLiveMatchesOnly = false;
     private int channelSourceMode = 0; // 0: My Channels, 1: Sports M3U, 2: Arabic M3U
     private String channelSearchQuery = "";
+    private int m3uDisplayLimit = 60;
     private List<ChannelModel> m3uChannels = new java.util.ArrayList<>();
     private boolean isM3uLoading = false;
     private LinearLayout m3uListContainer;
@@ -520,13 +526,27 @@ public class MainActivity extends Activity {
         }
 
         String q = channelSearchQuery.toLowerCase(Locale.US);
-        int shown = 0;
-        int maxToShow = 80; // Keep UI smooth for large M3U playlists
+        List<ChannelModel> filtered = new java.util.ArrayList<>();
         for (ChannelModel ch : m3uChannels) {
-            if (!q.isEmpty() && !ch.name.toLowerCase(Locale.US).contains(q)) continue;
-            m3uListContainer.addView(buildChannelCard(ch, true));
-            shown++;
-            if (shown >= maxToShow) break;
+            if (q.isEmpty() || ch.name.toLowerCase(Locale.US).contains(q)) {
+                filtered.add(ch);
+            }
+        }
+
+        int shown = Math.min(filtered.size(), m3uDisplayLimit);
+        for (int i = 0; i < shown; i++) {
+            m3uListContainer.addView(buildChannelCard(filtered.get(i), true));
+        }
+
+        if (filtered.size() > shown) {
+            int remaining = filtered.size() - shown;
+            Button loadMoreBtn = makeSecondaryButton(
+                    t("عرض المزيد (متبقي " + remaining + " قناة)", "Load More (" + remaining + " left)"));
+            loadMoreBtn.setOnClickListener(v -> {
+                m3uDisplayLimit += 60;
+                renderM3uListInPlace();
+            });
+            m3uListContainer.addView(loadMoreBtn);
         }
 
         if (shown == 0 && !isM3uLoading) {
@@ -764,6 +784,15 @@ public class MainActivity extends Activity {
         }
         topCard.addView(dayRow);
 
+        Button liveFilterBtn = makeSecondaryButton(showLiveMatchesOnly
+                ? t("عرض كل المباريات", "Show All Matches")
+                : t("● المباشرة فقط", "● Live Only"));
+        liveFilterBtn.setOnClickListener(v -> {
+            showLiveMatchesOnly = !showLiveMatchesOnly;
+            refreshCurrentTabContent();
+        });
+        topCard.addView(liveFilterBtn);
+
         matchesBannerTv = new TextView(this);
         matchesBannerTv.setTextSize(12);
         matchesBannerTv.setPadding(0, dp(8), 0, 0);
@@ -827,23 +856,29 @@ public class MainActivity extends Activity {
             }
         }
 
-        if (viewedMatchesState.matches.isEmpty()) {
+        int shown = 0;
+        for (MatchModel m : viewedMatchesState.matches) {
+            if (showLiveMatchesOnly && m.status != MatchStatus.LIVE && m.status != MatchStatus.HALFTIME) {
+                continue;
+            }
+            LinearLayout card = makeCard();
+            card.addView(buildMatchCardInner(m));
+            matchesListContainer.addView(card);
+            shown++;
+        }
+
+        if (shown == 0) {
             LinearLayout empty = makeCard();
             TextView tv = new TextView(this);
             tv.setText(isMatchesLoading
                     ? t("جاري جلب المباريات...", "Loading matches...")
-                    : t("لا توجد مباريات مسجلة لهذا اليوم.", "No matches found for this day."));
+                    : (showLiveMatchesOnly
+                    ? t("لا توجد مباريات مباشرة حالياً.", "No live matches right now.")
+                    : t("لا توجد مباريات مسجلة لهذا اليوم.", "No matches found for this day.")));
             tv.setTextColor(MUTED);
             tv.setGravity(Gravity.CENTER);
             empty.addView(tv);
             matchesListContainer.addView(empty);
-            return;
-        }
-
-        for (MatchModel m : viewedMatchesState.matches) {
-            LinearLayout card = makeCard();
-            card.addView(buildMatchCardInner(m));
-            matchesListContainer.addView(card);
         }
     }
 
@@ -932,7 +967,7 @@ public class MainActivity extends Activity {
         teamsRow.addView(buildTeamColumn(m.awayTeam, m.awayBadgeUrl));
         wrap.addView(teamsRow);
 
-        // Watch button or "البث غير متوفر حالياً"
+        // Watch button or "البث غير متوفر حالياً" + Reminder for upcoming matches
         if (m.linkedStreams != null && !m.linkedStreams.isEmpty()) {
             Button watchBtn = makePrimaryButton(t("▶ مشاهدة البث المرخص", "▶ Watch Licensed Stream"));
             watchBtn.setOnClickListener(v -> PlayerActivity.launch(this, m.homeTeam + " × " + m.awayTeam, m.linkedStreams));
@@ -948,7 +983,30 @@ public class MainActivity extends Activity {
             wrap.addView(noStreamTv);
         }
 
+        if (m.status == MatchStatus.UPCOMING && m.kickoffMillis > System.currentTimeMillis() + 15 * 60 * 1000L) {
+            Button remindBtn = makeSecondaryButton(t("🔔 ذكّرني قبل المباراة بـ 15 دقيقة", "🔔 Remind me 15m before"));
+            remindBtn.setOnClickListener(v -> scheduleMatchReminder(m));
+            wrap.addView(remindBtn);
+        }
+
         return wrap;
+    }
+
+    private void scheduleMatchReminder(MatchModel m) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+        }
+        boolean ok = MatchReminderReceiver.schedule15MinReminder(
+                this,
+                m.id != null ? m.id : m.homeTeam,
+                m.homeTeam + " × " + m.awayTeam,
+                m.formattedTime24h,
+                m.kickoffMillis
+        );
+        Toast.makeText(this,
+                ok ? t("تم ضبط التذكير قبل المباراة بـ 15 دقيقة", "Reminder set 15m before kickoff")
+                   : t("المباراة ستبدأ خلال أقل من 15 دقيقة", "Match starts in less than 15m"),
+                Toast.LENGTH_SHORT).show();
     }
 
     private LinearLayout buildTeamColumn(String teamName, String badgeUrl) {
@@ -1149,7 +1207,7 @@ public class MainActivity extends Activity {
 
         String currentProvider = AppConfig.getApiProvider(this);
         CheckBox useFootballDataCb = new CheckBox(this);
-        useFootballDataCb.setText(t("استخدام football-data.org / خادم وسيط (بدلاً من TheSportsDB)", "Use football-data.org / Proxy (instead of TheSportsDB)"));
+        useFootballDataCb.setText(t("استخدام football-data.org / خادم وسيط (بدلاً من ESPN المباشر)", "Use football-data.org / Proxy (instead of ESPN)"));
         useFootballDataCb.setChecked(AppConfig.PROVIDER_FOOTBALL_DATA.equals(currentProvider));
         box.addView(useFootballDataCb);
 
@@ -1163,7 +1221,7 @@ public class MainActivity extends Activity {
         streamsUrlEt.setText(AppConfig.getStreamsJsonUrl(this));
 
         useFootballDataCb.setOnCheckedChangeListener((btn, isChecked) -> {
-            apiUrlEt.setText(isChecked ? AppConfig.DEFAULT_FOOTBALL_DATA_URL : AppConfig.DEFAULT_THESPORTSDB_URL);
+            apiUrlEt.setText(isChecked ? AppConfig.DEFAULT_FOOTBALL_DATA_URL : AppConfig.DEFAULT_ESPN_URL);
         });
 
         new AlertDialog.Builder(this)
@@ -1172,7 +1230,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton(t("حفظ", "Save"), (d, w) -> {
                     String provider = useFootballDataCb.isChecked()
                             ? AppConfig.PROVIDER_FOOTBALL_DATA
-                            : AppConfig.PROVIDER_THESPORTSDB;
+                            : AppConfig.PROVIDER_ESPN;
                     AppConfig.saveApiConfig(
                             this,
                             provider,

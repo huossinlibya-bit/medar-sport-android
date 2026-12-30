@@ -16,10 +16,13 @@ public final class AppConfig {
     public static final String TIMEZONE_ID = "Africa/Tripoli";
     public static final long AUTO_REFRESH_INTERVAL_MS = 60_000L;
 
+    public static final String PROVIDER_ESPN = "ESPN_SOCCER";
     public static final String PROVIDER_THESPORTSDB = "THESPORTSDB";
     public static final String PROVIDER_FOOTBALL_DATA = "FOOTBALL_DATA";
 
     // Default public sports API (no secret key required) and external streams.json
+    public static final String DEFAULT_ESPN_URL =
+            "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard";
     public static final String DEFAULT_THESPORTSDB_URL =
             "https://www.thesportsdb.com/api/v1/json/123/eventsday.php";
     public static final String DEFAULT_FOOTBALL_DATA_URL =
@@ -49,14 +52,14 @@ public final class AppConfig {
     }
 
     public static String getApiProvider(Context context) {
-        return prefs(context).getString(KEY_PROVIDER, PROVIDER_THESPORTSDB);
+        return prefs(context).getString(KEY_PROVIDER, PROVIDER_ESPN);
     }
 
     public static String getMatchesApiBaseUrl(Context context) {
         String provider = getApiProvider(context);
         String fallback = PROVIDER_FOOTBALL_DATA.equals(provider)
                 ? DEFAULT_FOOTBALL_DATA_URL
-                : DEFAULT_THESPORTSDB_URL;
+                : (PROVIDER_THESPORTSDB.equals(provider) ? DEFAULT_THESPORTSDB_URL : DEFAULT_ESPN_URL);
         return prefs(context).getString(KEY_API_URL, fallback);
     }
 

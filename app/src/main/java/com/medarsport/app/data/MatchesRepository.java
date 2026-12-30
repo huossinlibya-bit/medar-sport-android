@@ -115,9 +115,13 @@ public class MatchesRepository {
             if (AppConfig.PROVIDER_FOOTBALL_DATA.equals(provider)) {
                 fullUrl = baseUrl + (baseUrl.contains("?") ? "&" : "?")
                         + "dateFrom=" + dateStr + "&dateTo=" + dateStr;
-            } else {
+            } else if (AppConfig.PROVIDER_THESPORTSDB.equals(provider)) {
                 fullUrl = baseUrl + (baseUrl.contains("?") ? "&" : "?")
                         + "d=" + dateStr + "&s=Soccer";
+            } else {
+                String compactDate = dateStr.replace("-", "");
+                fullUrl = baseUrl + (baseUrl.contains("?") ? "&" : "?")
+                        + "dates=" + compactDate;
             }
 
             conn = (HttpURLConnection) new URL(fullUrl).openConnection();
@@ -241,7 +245,7 @@ public class MatchesRepository {
                         list.add(m);
                     }
                 }
-            } else {
+            } else if (AppConfig.PROVIDER_THESPORTSDB.equals(provider)) {
                 JSONArray events = root.optJSONArray("events");
                 if (events != null) {
                     for (int i = 0; i < events.length(); i++) {
@@ -268,6 +272,61 @@ public class MatchesRepository {
                         String fallbackTime = o.optString("strTime", "");
                         m.kickoffMillis = parseIsoUtcMillis(ts);
                         m.formattedTime24h = formatTripoli24h(m.kickoffMillis, fallbackTime);
+
+                        if (streamMap != null && streamMap.containsKey(m.id)) {
+                            m.linkedStreams = streamMap.get(m.id);
+                        }
+                        list.add(m);
+                    }
+                }
+            } else {
+                JSONArray events = root.optJSONArray("events");
+                if (events != null) {
+                    for (int i = 0; i < events.length(); i++) {
+                        JSONObject o = events.getJSONObject(i);
+                        MatchModel m = new MatchModel();
+                        m.id = o.optString("id", String.valueOf(i));
+
+                        JSONObject season = o.optJSONObject("season");
+                        String slug = season != null ? season.optString("slug", "") : "";
+                        m.leagueName = mapEspnLeagueSlug(slug, useArabicNames);
+                        m.leagueBadgeUrl = "";
+
+                        JSONArray comps = o.optJSONArray("competitions");
+                        if (comps != null && comps.length() > 0) {
+                            JSONObject comp = comps.getJSONObject(0);
+                            JSONArray competitors = comp.optJSONArray("competitors");
+                            if (competitors != null) {
+                                for (int j = 0; j < competitors.length(); j++) {
+                                    JSONObject c = competitors.getJSONObject(j);
+                                    String ha = c.optString("homeAway", "");
+                                    JSONObject team = c.optJSONObject("team");
+                                    String tName = team != null ? team.optString("displayName", "Team") : "Team";
+                                    String tLogo = team != null ? team.optString("logo", "") : "";
+                                    Integer sc = parseSafeInt(c.optString("score", ""));
+                                    if ("home".equals(ha)) {
+                                        m.homeTeam = translateIfNeeded(tName, useArabicNames);
+                                        m.homeBadgeUrl = tLogo;
+                                        m.homeScore = sc;
+                                    } else {
+                                        m.awayTeam = translateIfNeeded(tName, useArabicNames);
+                                        m.awayBadgeUrl = tLogo;
+                                        m.awayScore = sc;
+                                    }
+                                }
+                            }
+                        }
+                        if (m.homeTeam == null) m.homeTeam = "Home";
+                        if (m.awayTeam == null) m.awayTeam = "Away";
+
+                        JSONObject statusObj = o.optJSONObject("status");
+                        JSONObject typeObj = statusObj != null ? statusObj.optJSONObject("type") : null;
+                        String state = typeObj != null ? typeObj.optString("state", "pre") : "pre";
+                        String typeName = typeObj != null ? typeObj.optString("name", "") : "";
+                        m.status = mapEspnStatus(state, typeName);
+
+                        m.kickoffMillis = parseIsoUtcMillis(o.optString("date", ""));
+                        m.formattedTime24h = formatTripoli24h(m.kickoffMillis, "");
 
                         if (streamMap != null && streamMap.containsKey(m.id)) {
                             m.linkedStreams = streamMap.get(m.id);
@@ -314,6 +373,37 @@ public class MatchesRepository {
         return MatchStatus.UPCOMING;
     }
 
+    private static MatchStatus mapEspnStatus(String state, String typeName) {
+        String st = state == null ? "" : state.toLowerCase(Locale.US);
+        String tn = typeName == null ? "" : typeName.toUpperCase(Locale.US);
+        if (tn.contains("HALFTIME")) return MatchStatus.HALFTIME;
+        if ("in".equals(st)) return MatchStatus.LIVE;
+        if ("post".equals(st)) return MatchStatus.FINISHED;
+        return MatchStatus.UPCOMING;
+    }
+
+    private static String mapEspnLeagueSlug(String slug, boolean useArabic) {
+        if (slug == null || slug.isEmpty()) return useArabic ? "كرة القدم" : "Soccer";
+        String lower = slug.toLowerCase(Locale.US);
+        if (useArabic) {
+            if (lower.contains("english-premier")) return "الدوري الإنجليزي الممتاز";
+            if (lower.contains("english-league-championship") || lower.contains("efl-championship")) return "دوري البطولة الإنجليزية";
+            if (lower.contains("spanish-la-liga")) return "الدوري الإسباني";
+            if (lower.contains("italian-serie-a")) return "الدوري الإيطالي";
+            if (lower.contains("german-bundesliga")) return "الدوري الألماني";
+            if (lower.contains("french-ligue-1")) return "الدوري الفرنسي";
+            if (lower.contains("uefa-champions")) return "دوري أبطال أوروبا";
+            if (lower.contains("uefa-europa")) return "الدوري الأوروبي";
+            if (lower.contains("saudi")) return "دوري روشن السعودي";
+            if (lower.contains("egypt")) return "الدوري المصري الممتاز";
+            if (lower.contains("scottish")) return "الدوري الاسكتلندي";
+            if (lower.contains("portuguese")) return "الدوري البرتغالي";
+            if (lower.contains("turkish")) return "الدوري التركي";
+        }
+        String cleaned = slug.replaceAll("^\\d{4}(-\\d{2})?-", "").replace("-", " ").trim();
+        return cleaned.isEmpty() ? "Soccer" : cleaned.toUpperCase(Locale.US);
+    }
+
     private static MatchStatus mapFootballDataStatus(String raw) {
         String s = raw == null ? "" : raw.trim().toUpperCase(Locale.US);
         if (s.equals("IN_PLAY") || s.equals("LIVE")) return MatchStatus.LIVE;
@@ -339,7 +429,11 @@ public class MatchesRepository {
     private static long parseIsoUtcMillis(String iso) {
         if (iso == null || iso.trim().isEmpty()) return 0L;
         String clean = iso.trim().replace("Z", "");
-        if (clean.length() > 19) clean = clean.substring(0, 19);
+        if (clean.length() == 16) {
+            clean = clean + ":00";
+        } else if (clean.length() > 19) {
+            clean = clean.substring(0, 19);
+        }
         try {
             SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
             sdf.setTimeZone(TimeZone.getTimeZone("UTC"));

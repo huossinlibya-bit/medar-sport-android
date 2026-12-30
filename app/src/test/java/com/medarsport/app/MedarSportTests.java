@@ -83,4 +83,23 @@ public class MedarSportTests {
         assertEquals("Sports", parsed.get(0).category);
         assertEquals("https://example.com/sport.m3u8", parsed.get(0).primaryUrl);
     }
+
+    @Test
+    public void testEspnMatchesParsing() {
+        String espnJson = "{\"events\":[{\"id\":\"401878730\",\"date\":\"2026-12-30T19:30Z\","
+                + "\"season\":{\"slug\":\"2026-27-english-premier-league\"},"
+                + "\"status\":{\"type\":{\"state\":\"pre\",\"name\":\"STATUS_SCHEDULED\"}},"
+                + "\"competitions\":[{\"competitors\":["
+                + "{\"homeAway\":\"home\",\"score\":\"0\",\"team\":{\"displayName\":\"Arsenal\",\"logo\":\"https://a.espncdn.com/ars.png\"}},"
+                + "{\"homeAway\":\"away\",\"score\":\"0\",\"team\":{\"displayName\":\"Chelsea\",\"logo\":\"https://a.espncdn.com/che.png\"}}"
+                + "]}]}]}";
+        List<MatchModel> list = MatchesRepository.parseMatchesJson(
+                espnJson, AppConfig.PROVIDER_ESPN, true, null);
+        assertEquals(1, list.size());
+        assertEquals("الدوري الإنجليزي الممتاز", list.get(0).leagueName);
+        assertEquals("أرسنال", list.get(0).homeTeam);
+        assertEquals("تشيلسي", list.get(0).awayTeam);
+        assertEquals("21:30", list.get(0).formattedTime24h);
+        assertEquals(MatchStatus.UPCOMING, list.get(0).status);
+    }
 }

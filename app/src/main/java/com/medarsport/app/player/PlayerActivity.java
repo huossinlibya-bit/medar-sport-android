@@ -10,6 +10,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -68,6 +70,11 @@ public class PlayerActivity extends Activity {
     private TextView sourceBadgeTv;
     private Button qualityBtn;
     private Button playPauseBtn;
+    private LinearLayout topBar;
+    private LinearLayout bottomBar;
+    private boolean controlsVisible = true;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hideControlsRunnable = () -> setControlsVisible(false);
 
     private String channelTitle;
     private final List<StreamSource> sources = new ArrayList<>();
@@ -137,7 +144,8 @@ public class PlayerActivity extends Activity {
         playerView = new PlayerView(this);
         playerView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        playerView.setUseController(true);
+        playerView.setUseController(false);
+        playerView.setOnClickListener(v -> toggleControls());
         root.addView(playerView);
 
         loadingSpinner = new ProgressBar(this);
@@ -145,7 +153,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
         // Top Control Bar
-        LinearLayout topBar = new LinearLayout(this);
+        topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(BG_OVERLAY);
@@ -179,22 +187,31 @@ public class PlayerActivity extends Activity {
         topBar.addView(titleCol);
 
         qualityBtn = makeControlBtn(userLockedQuality ? lockedHeightPx + "p" : "AUTO", BTN_DARK, GOLD);
-        qualityBtn.setOnClickListener(v -> showQualityDialog());
+        qualityBtn.setOnClickListener(v -> {
+            scheduleAutoHide();
+            showQualityDialog();
+        });
         topBar.addView(qualityBtn);
 
         Button sourceBtn = makeControlBtn("المصدر", BTN_DARK, Color.WHITE);
-        sourceBtn.setOnClickListener(v -> showSourcePickerDialog());
+        sourceBtn.setOnClickListener(v -> {
+            scheduleAutoHide();
+            showSourcePickerDialog();
+        });
         topBar.addView(sourceBtn);
 
         Button rotateBtn = makeControlBtn("تدوير", BTN_DARK, Color.WHITE);
-        rotateBtn.setOnClickListener(v -> toggleOrientationAndFullscreen());
+        rotateBtn.setOnClickListener(v -> {
+            scheduleAutoHide();
+            toggleOrientationAndFullscreen();
+        });
         topBar.addView(rotateBtn);
 
         root.addView(topBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
         // Bottom Extra Controls Bar (Play/Pause, Volume, Aspect, Edit URL)
-        LinearLayout bottomBar = new LinearLayout(this);
+        bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setBackgroundColor(BG_OVERLAY);
@@ -203,6 +220,7 @@ public class PlayerActivity extends Activity {
 
         playPauseBtn = makeControlBtn("إيقاف", GOLD, 0xFF101927);
         playPauseBtn.setOnClickListener(v -> {
+            scheduleAutoHide();
             if (player == null) return;
             if (player.isPlaying()) {
                 player.pause();
@@ -231,6 +249,7 @@ public class PlayerActivity extends Activity {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (player != null && fromUser) {
                     player.setVolume(progress / 100f);
+                    scheduleAutoHide();
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
@@ -240,20 +259,25 @@ public class PlayerActivity extends Activity {
 
         Button aspectBtn = makeControlBtn("الأبعاد", BTN_DARK, Color.WHITE);
         aspectBtn.setOnClickListener(v -> {
+            scheduleAutoHide();
             resizeModeIdx = (resizeModeIdx + 1) % 3;
             int mode = resizeModeIdx == 0 ? AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    : (resizeModeIdx == 1 ? AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    : AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+                    : (resizeModeIndexMode(resizeModeIdx));
             playerView.setResizeMode(mode);
         });
         bottomBar.addView(aspectBtn);
 
         Button editBtn = makeControlBtn("تحرير", BTN_DARK, GOLD);
-        editBtn.setOnClickListener(v -> showEditUrlDialog());
+        editBtn.setOnClickListener(v -> {
+            scheduleAutoHide();
+            showEditUrlDialog();
+        });
         bottomBar.addView(editBtn);
 
         root.addView(bottomBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+        scheduleAutoHide();
 
         // Error Overlay
         errorPanel = new LinearLayout(this);
@@ -515,9 +539,33 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    private void toggleControls() {
+        setControlsVisible(!controlsVisible);
+        if (controlsVisible) {
+            scheduleAutoHide();
+        }
+    }
+
+    private void setControlsVisible(boolean visible) {
+        controlsVisible = visible;
+        int vis = visible ? View.VISIBLE : View.GONE;
+        if (topBar != null) topBar.setVisibility(vis);
+        if (bottomBar != null) bottomBar.setVisibility(vis);
+    }
+
+    private void scheduleAutoHide() {
+        uiHandler.removeCallbacks(hideControlsRunnable);
+        uiHandler.postDelayed(hideControlsRunnable, 3500);
+    }
+
+    private int resizeModeIndexMode(int idx) {
+        return idx == 1 ? AspectRatioFrameLayout.RESIZE_MODE_FILL : AspectRatioFrameLayout.RESIZE_MODE_ZOOM;
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
+        uiHandler.removeCallbacks(hideControlsRunnable);
         if (player != null) {
             player.pause();
         }
@@ -525,6 +573,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
         releasePlayer();
         super.onDestroy();
     }
